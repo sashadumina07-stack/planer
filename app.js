@@ -1294,6 +1294,13 @@ render();
 /* Офлайн-приложение: когда планер открыт по ссылке (не как файл), сохраняем его в телефоне,
    чтобы он запускался без интернета, и просим браузер не стирать данные. */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-  navigator.serviceWorker.register('sw.js').catch(function () {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+    reg.update().catch(function () {});  // при каждом запуске проверять, нет ли новой версии
+  }).catch(function () {});
+  // Пришла новая версия — один раз тихо перезагрузиться, чтобы сразу её показать
+  var hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (hadController && !window.__reloaded && !modalOpen()) { window.__reloaded = true; location.reload(); }
+  });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
 }

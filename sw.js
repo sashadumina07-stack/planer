@@ -1,8 +1,8 @@
 /* Service worker: сохраняет файлы планера в телефоне, чтобы он открывался без интернета.
-   Как работает: сначала отдаём сохранённую копию (мгновенно и офлайн),
-   а если есть интернет — тихо скачиваем свежую версию на следующий запуск.
-   Поменяла файлы планера — увеличь номер в CACHE (calm-v2, calm-v3…). */
-var CACHE = 'calm-v7';
+   Как работает: если есть интернет — берём свежую версию с сайта (и обновляем сохранённую копию);
+   если интернета нет или он очень медленный (дольше 3 секунд) — открываем сохранённую копию.
+   Поменяла файлы планера — увеличь номер в CACHE (calm-v8, calm-v9…). */
+var CACHE = 'calm-v8';
 var FILES = [
   './',
   './index.html',
@@ -15,7 +15,10 @@ var FILES = [
 ];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
+  // cache: 'reload' — не брать старые файлы из памяти браузера, а скачать заново
+  e.waitUntil(caches.open(CACHE).then(function (c) {
+    return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); }));
+  }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener('activate', function (e) {
@@ -25,14 +28,18 @@ self.addEventListener('activate', function (e) {
 });
 
 self.addEventListener('fetch', function (e) {
-  if (e.request.method !== 'GET') return;
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(caches.open(CACHE).then(function (cache) {
-    return cache.match(e.request, { ignoreSearch: true }).then(function (saved) {
-      var fresh = fetch(e.request).then(function (res) {
-        if (res && res.ok) cache.put(e.request, res.clone());
-        return res;
-      }).catch(function () { return saved; });
-      return saved || fresh;
+    var fromNet = fetch(e.request, { cache: 'no-cache' }).then(function (res) {
+      if (res && res.ok) cache.put(e.request, res.clone());
+      return res;
+    });
+    var timeout = new Promise(function (resolve) { setTimeout(resolve, 3000); });
+    // Кто первый: сеть или 3 секунды. Не успела сеть — отдаём сохранённое.
+    return Promise.race([fromNet, timeout]).then(function (res) {
+      return res || cache.match(e.request, { ignoreSearch: true }).then(function (saved) { return saved || fromNet; });
+    }, function () {
+      return cache.match(e.request, { ignoreSearch: true });
     });
   }));
 });
