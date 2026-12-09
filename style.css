@@ -28,6 +28,8 @@
   --chk: light-dark(#cfc7b8, #5b544b);
   --dot-task: light-dark(#1f9d55, #3ddc84);  /* яркие точки дел в календаре */
   --dot-due: light-dark(#f08c00, #ffb020);
+  --dot-ev: light-dark(#6d4aff, #a48bff);   /* мероприятия */
+  --ev-bg: light-dark(#efeaff, #2e2848);
   --radius: 20px;
   --shadow: 0 2px 10px rgba(80, 65, 40, .06);
 }
@@ -268,3 +270,37 @@ textarea { min-height: 64px; resize: vertical; }
 .step-date { font-size: 14px; font-weight: 600; color: var(--sage-ink); }
 .t-group { font-size: 12px; font-weight: 600; color: var(--lav-ink); margin-bottom: 1px; }
 .done-list.plain li::before { content: none; }
+
+/* Задача / Мероприятие */
+.kind { display: flex; gap: 4px; background: var(--track); border-radius: 999px; padding: 4px; margin-bottom: 10px; }
+.kind-b { flex: 1; border: 0; background: transparent; border-radius: 999px; min-height: 38px; font: inherit; font-size: 14px; color: var(--sub); cursor: pointer; }
+.kind-b.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+.time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.time-row label { display: block; font-size: 14px; color: var(--sub); margin: 0; }
+.time-row input { margin-top: 5px; }
+.check-row { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 15px; }
+.check-row input { width: auto; }
+
+/* Расписание (мероприятия) */
+.dot.ev { background: var(--dot-ev); border-radius: 2px; }
+.cal-cell.sel .dot.ev { background: #fff; }
+.agenda { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.ev {
+  display: flex; gap: 12px; align-items: flex-start; text-align: left; width: 100%;
+  border: 0; border-left: 4px solid var(--dot-ev); background: var(--ev-bg); border-radius: 12px;
+  padding: 10px 12px; font: inherit; color: var(--text); cursor: pointer;
+}
+.ev.over { opacity: .55; }
+.ev.now { box-shadow: 0 0 0 2px var(--dot-ev); }
+.ev-time { flex: none; width: 92px; font-weight: 650; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-time small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+.ev-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ev-title { font-weight: 560; overflow-wrap: anywhere; }
+.ev-now { font-size: 12px; font-weight: 700; color: var(--dot-ev); }
+
+/* Кнопка «Вернуть» во всплывающей подсказке */
+.toast.act { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
+.toast-btn {
+  border: 0; background: var(--sage); color: var(--on-sage); border-radius: 10px;
+  padding: 8px 14px; min-height: 36px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+}

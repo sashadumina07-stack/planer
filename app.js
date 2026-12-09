@@ -85,7 +85,8 @@ function normalize(s) {
   s.need = s.need || {};      // { дата: [id рутин «по необходимости», добавленных на этот день] }
   s.days = s.days || {};      // { дата: { closed, hard, praise, free } }
   s.thoughts = s.thoughts || [];
-  s.groups = s.groups || [];  // подготовка на несколько дней: { id, title, due }
+  s.groups = s.groups || [];
+  s.events = s.events || [];  // мероприятия: { id, title, date, start, end, place, note, repeat: '' | 'weekly', until, skip: [даты] }  // подготовка на несколько дней: { id, title, due }
   s.settings = s.settings || { free: 300 };
   return s;
 }
@@ -95,7 +96,46 @@ function load() {
   return normalize(s);
 }
 var S = load();
-function newAdd() { return { text: '', when: '', single: null, multi: [], steps: {}, due: '', ym: null }; }
+function newAdd() { return { kind: 'task', text: '', when: '', single: null, multi: [], steps: {}, due: '', ym: null, time: '', start: '', end: '', place: '', repeat: false, until: '' }; }
+
+/* ===== Время и мероприятия ===== */
+function toMin(h) { if (!h) return null; var p = h.split(':'); return +p[0] * 60 + +p[1]; }
+function fromMin(m) { m = Math.max(0, Math.min(1439, m)); return pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+function addMin(h, n) { return fromMin(toMin(h) + n); }
+function evEnd(e) { return e.end || (e.start ? addMin(e.start, 60) : ''); }
+function evDur(e) { return e.start ? Math.max(0, toMin(evEnd(e)) - toMin(e.start)) : 0; }
+function evTime(e) { return e.start ? e.start + '–' + evEnd(e) : 'весь день'; }
+function findEvent(id) { for (var i = 0; i < S.events.length; i++) if (S.events[i].id === id) return S.events[i]; return null; }
+/* Мероприятия дня, с учётом повтора каждую неделю; по времени, «весь день» — первыми */
+function eventsOn(k) {
+  var wd = parseKey(k).getDay();
+  return S.events.filter(function (e) {
+    if ((e.skip || []).indexOf(k) >= 0) return false;
+    if (e.date === k) return true;
+    return e.repeat === 'weekly' && k > e.date && (!e.until || k <= e.until) && parseKey(e.date).getDay() === wd;
+  }).sort(function (a, b) { return (a.start || '').localeCompare(b.start || ''); });
+}
+function overlaps(k, start, end, exceptId) {
+  if (!start) return [];
+  var s1 = toMin(start), e1 = toMin(end || addMin(start, 60));
+  return eventsOn(k).filter(function (e) { return e.id !== exceptId && e.start && toMin(e.start) < e1 && toMin(evEnd(e)) > s1; });
+}
+function byTime(a, b) { return (a.time || '99:99').localeCompare(b.time || '99:99'); }
+
+function agenda(k, T) {
+  var evs = eventsOn(k);
+  if (!evs.length) return '';
+  var now = new Date(), nm = now.getHours() * 60 + now.getMinutes();
+  return '<div class="agenda">' + evs.map(function (e) {
+    var live = k === T && e.start && nm >= toMin(e.start) && nm < toMin(evEnd(e));
+    var past = k === T && e.start && nm >= toMin(evEnd(e));
+    return '<button class="ev' + (live ? ' now' : '') + (past ? ' over' : '') + '" data-act="ev-edit" data-id="' + esc(e.id) + '" data-day="' + k + '">' +
+      '<span class="ev-time">' + evTime(e) + (e.start ? '<small>' + fmtMin(evDur(e)) + '</small>' : '') + '</span>' +
+      '<span class="ev-body"><span class="ev-title">' + esc(e.title) + (e.repeat ? ' <span class="muted small">↻</span>' : '') + '</span>' +
+      (e.place ? '<span class="muted small">📍 ' + esc(e.place) + '</span>' : '') +
+      (live ? '<span class="ev-now">идёт сейчас</span>' : '') + '</span></button>';
+  }).join('') + '</div>';
+}
 function findGroup(id) { for (var i = 0; i < S.groups.length; i++) if (S.groups[i].id === id) return S.groups[i]; return null; }
 /* Текст дела для списков: у дней подготовки — «Кр по испанскому → составить план» */
 function fullText(t) {
@@ -112,7 +152,7 @@ function dayOf(k) { return S.days[k] || (S.days[k] = {}); }
 function findTask(id) { for (var i = 0; i < S.tasks.length; i++) if (S.tasks[i].id === id) return S.tasks[i]; return null; }
 function findRoutine(id) { for (var i = 0; i < S.routines.length; i++) if (S.routines[i].id === id) return S.routines[i]; return null; }
 
-function todayTasks(T) { return S.tasks.filter(function (t) { return t.plan === T && !t.inbox && t.status !== 'dropped'; }); }
+function todayTasks(T) { return S.tasks.filter(function (t) { return t.plan === T && !t.inbox && t.status !== 'dropped'; }).sort(byTime); }
 function mainsCount(T, exceptId) { return todayTasks(T).filter(function (t) { return t.main && t.id !== exceptId; }).length; }
 
 function routinesToday(T) {
@@ -146,6 +186,7 @@ function plannedMin(T, D) {
     m += (l === 'min' || (!l && D.hard)) ? (+r.minMin || 0) : (+r.fullMin || 0);
   });
   todayTasks(T).forEach(function (t) { m += +t.est || 0; });
+  eventsOn(T).forEach(function (e) { m += evDur(e); });
   return m;
 }
 
@@ -199,6 +240,7 @@ function render() {
     h += addBox();
     h += carryCard(T);
     if (D.hard) h += '<section class="card hard-banner"><h2>🌧 Тяжёлый день</h2><p>Сегодня можно по минимуму: одно дело и короткие версии рутины. Это тоже забота о себе, а не слабость.</p></section>';
+    h += scheduleCard(T);
     h += capacity(T, D);
     h += enoughCard(T);
     h += routinesBlock(T, D);
@@ -232,8 +274,14 @@ var WHEN = [['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['date', 
 function addBox() {
   var A = ui.add, T = today();
   var h = '<section class="card add">' +
-    '<input id="newTask" autocomplete="off" value="' + esc(A.text) + '" placeholder="Что крутится в голове? Запиши и отпусти…">';
-  if (!A.text.trim()) return h + '<div class="hint">Начни писать — и сразу выберешь, когда это сделать.</div></section>';
+    '<div class="kind"><button class="kind-b' + (A.kind === 'task' ? ' on' : '') + '" data-act="kind" data-id="task">✓ Задача</button>' +
+    '<button class="kind-b' + (A.kind === 'event' ? ' on' : '') + '" data-act="kind" data-id="event">🗓 Мероприятие</button></div>' +
+    '<input id="newTask" autocomplete="off" value="' + esc(A.text) + '" placeholder="' +
+    (A.kind === 'event' ? 'Что за мероприятие? Например: пара по маркетингу' : 'Что крутится в голове? Запиши и отпусти…') + '">';
+  if (!A.text.trim()) return h + '<div class="hint">' + (A.kind === 'event'
+    ? 'Мероприятие — то, что идёт в своё время: пара, встреча, врач. Напиши название, потом выберешь день и время.'
+    : 'Начни писать — и сразу выберешь, когда это сделать. Встречу или пару записывай как «Мероприятие».') + '</div></section>';
+  if (A.kind === 'event') return h + eventFields(A, T) + '</section>';
   h += '<div class="when"><div class="when-label">Когда сделаю?</div><div class="btns">' +
     WHEN.map(function (w) { return '<button class="chip' + (A.when === w[0] ? ' primary' : '') + '" data-act="when" data-id="' + w[0] + '">' + w[1] + '</button>'; }).join('') + '</div>';
   if (A.when === 'date') {
@@ -253,6 +301,9 @@ function addBox() {
       });
       h += '</div>';
     }
+  }
+  if (A.when === 'today' || A.when === 'tomorrow' || A.when === 'date') {
+    h += '<label class="due-row">Время, если важно<input type="time" data-add="time" value="' + esc(A.time) + '"></label>';
   }
   h += '<label class="due-row">' + (A.when === 'multi' ? 'Когда сама кр / дедлайн' : 'Срок, если есть') +
     '<input type="date" data-add="due" value="' + esc(A.due) + '"></label>' +
@@ -276,9 +327,34 @@ function miniCal(ym, selected) {
   return h + '</div></div>';
 }
 
+function eventFields(A, T) {
+  var d = A.single || T;
+  return '<div class="when"><div class="when-label">Когда?</div>' + miniCal(A.ym || d.slice(0, 7), [d]) +
+    '<div class="time-row"><label>Начало<input type="time" data-add="start" value="' + esc(A.start) + '"></label>' +
+    '<label>Конец<input type="time" data-add="end" value="' + esc(A.end) + '"></label></div>' +
+    '<p class="muted small">Без времени получится мероприятие на весь день.</p>' +
+    '<label class="due-row">Где, если нужно<input data-add="place" value="' + esc(A.place) + '" placeholder="Например: ауд. 205, Zoom"></label>' +
+    '<label class="check-row"><input type="checkbox" data-add="repeat"' + (A.repeat ? ' checked' : '') + '> Повторять каждую неделю (для пар)</label>' +
+    (A.repeat ? '<label class="due-row">До какого числа повторять (можно не указывать)<input type="date" data-add="until" value="' + esc(A.until) + '"></label>' : '') +
+    '<div class="add-btns"><button class="btn" data-act="add-go">Добавить</button><button class="btn soft" data-act="add-cancel">Отмена</button></div></div>';
+}
+
 function addGo() {
   var A = ui.add, T = today(), text = A.text.trim();
   if (!text) { var i0 = document.getElementById('newTask'); if (i0) i0.focus(); return; }
+  if (A.kind === 'event') {
+    var d = A.single || T, end = A.end;
+    if (A.start && !end) end = addMin(A.start, 60);
+    if (A.start && toMin(end) <= toMin(A.start)) { toast('Конец должен быть позже начала.'); return; }
+    var clash = overlaps(d, A.start, end);
+    S.events.push({ id: uid(), title: text, date: d, start: A.start || '', end: A.start ? end : '', place: A.place.trim(), note: '',
+      repeat: A.repeat ? 'weekly' : '', until: A.repeat && A.until ? A.until : null, skip: [] });
+    ui.add = newAdd();
+    save(); render();
+    toast(clash.length ? 'Добавила. Пересекается с «' + clash[0].title + '» — проверь, точно ли успеешь.'
+                       : 'Добавила: ' + shortDate(d) + (A.start ? ', ' + A.start + '–' + end : ', весь день') + (A.repeat ? ', каждую неделю' : ''));
+    return;
+  }
   var when = A.when || 'inbox', due = A.due || null, msg;
   var base = { inbox: false, main: false, est: 0, due: due, step: '', status: 'open', created: T };
   function task(extra) { var t = { id: uid() }; for (var k in base) t[k] = base[k]; for (var e in extra) t[e] = extra[e]; return t; }
@@ -290,11 +366,11 @@ function addGo() {
     msg = 'Подготовка расписана на ' + A.multi.length + ' ' + plural(A.multi.length, 'день', 'дня', 'дней') + '.';
   } else if (when === 'date') {
     if (!A.single) { toast('Нажми на день в календаре.'); return; }
-    S.tasks.push(task({ text: text, plan: A.single }));
+    S.tasks.push(task({ text: text, plan: A.single, time: A.time || '' }));
     msg = 'Записала на ' + shortDate(A.single);
   } else {
     var plan = when === 'today' ? T : when === 'tomorrow' ? addDays(T, 1) : null;
-    S.tasks.push(task({ text: text, plan: plan, inbox: when === 'inbox' }));
+    S.tasks.push(task({ text: text, plan: plan, inbox: when === 'inbox', time: plan ? (A.time || '') : '' }));
     msg = when === 'today' ? 'Добавила на сегодня' : when === 'tomorrow' ? 'Записала на завтра' : when === 'later' ? 'Отложила в «Потом»' : 'Записано. Можно отпустить эту мысль.';
   }
   ui.add = newAdd();
@@ -314,6 +390,12 @@ function carryCard(T) {
       btn('carry-later', t.id, 'Потом') + btn('drop', t.id, 'Уже не важно', 'ghost') + '</div></div>';
   });
   return h + '</section>';
+}
+
+function scheduleCard(T) {
+  var a = agenda(T, T);
+  if (!a) return '';
+  return '<section class="card"><div class="card-head"><h2>Расписание</h2><span class="muted small">мероприятия не входят в 3 главных</span></div>' + a + '</section>';
 }
 
 function capacity(T, D) {
@@ -371,6 +453,7 @@ function routinesBlock(T, D) {
 
 function taskRow(t, T) {
   var done = t.status === 'done', part = t.progress && t.progress[T], meta = [];
+  if (t.time) meta.push('🕐 ' + t.time);
   if (t.est) meta.push('⏱ ' + fmtMin(t.est));
   var di = dueInfo(t, T);
   if (di) meta.push('<span class="' + (di.warm ? 'warm' : '') + '">' + di.text + '</span>');
@@ -487,7 +570,7 @@ function shiftMonth(ym, n) {
 }
 var MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 
-function planned(k) { return S.tasks.filter(function (t) { return t.plan === k && !t.inbox && t.status !== 'dropped'; }); }
+function planned(k) { return S.tasks.filter(function (t) { return t.plan === k && !t.inbox && t.status !== 'dropped'; }).sort(byTime); }
 function dueOn(k) {
   var seen = {};
   return S.tasks.filter(function (t) {
@@ -536,11 +619,13 @@ function calendarView(T) {
       for (var j = 0; j < Math.min(open, 3); j++) marks += '<i class="dot"></i>';
       if (open > 3) marks += '<span class="cal-more">+' + (open - 3) + '</span>';
       if (dueOn(k).length) marks += '<i class="dot due"></i>';
+      var ne = eventsOn(k).length;
+      for (var x = 0; x < Math.min(ne, 2); x++) marks += '<i class="dot ev"></i>';
     }
     h += '<button class="cal-cell' + (k === T ? ' today' : '') + (k === sel ? ' sel' : '') + (k < T ? ' past' : '') +
       '" data-act="cal-day" data-day="' + k + '"><span class="cal-num">' + d + '</span><span class="cal-marks">' + marks + '</span></button>';
   }
-  h += '</div><div class="cal-legend muted small"><span><i class="dot"></i> дела</span><span><i class="dot due"></i> срок</span><span><span class="cal-done">✓</span> сделано</span>' +
+  h += '</div><div class="cal-legend muted small"><span><i class="dot"></i> дела</span><span><i class="dot due"></i> срок</span><span><i class="dot ev"></i> мероприятие</span><span><span class="cal-done">✓</span> сделано</span>' +
     (sel !== T || ym !== T.slice(0, 7) ? '<button class="link" data-act="cal-today">К сегодня</button>' : '') + '</div></section>';
   return h + calDayPanel(sel, T);
 }
@@ -549,6 +634,8 @@ function calDayPanel(k, T) {
   var d = parseKey(k), n = diff(T, k);
   var rel = n === 0 ? ' · сегодня' : n === 1 ? ' · завтра' : n === -1 ? ' · вчера' : '';
   var h = '<section class="card"><div class="card-head"><h2>' + WD[d.getDay()].replace(/^./, function (c) { return c.toUpperCase(); }) + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + rel + '</h2></div>';
+  h += agenda(k, T);
+  if (k >= T) h += '<div class="sheet-btns" style="margin:6px 0 10px"><button class="chip" data-act="ev-new" data-day="' + k + '">＋ Мероприятие</button></div>';
   if (k < T) {
     var items = doneItems(k);
     h += items.length ? '<p class="muted small">Что ты сделала в этот день:</p><ul class="done-list"><li>' + items.join('</li><li>') + '</li></ul>'
@@ -561,9 +648,11 @@ function calDayPanel(k, T) {
   var wd = d.getDay(), routineMin = 0, rNames = [];
   S.routines.forEach(function (r) { if (r.mode === 'days' && r.days.indexOf(wd) >= 0) { routineMin += +r.fullMin || 0; rNames.push(r.emoji + ' ' + r.name); } });
   var taskMin = 0; list.forEach(function (t) { taskMin += +t.est || 0; });
-  if (!list.length) h += '<p class="muted">На этот день пока ничего не запланировано.</p>';
+  eventsOn(k).forEach(function (e) { taskMin += evDur(e); });
+  if (!list.length) h += '<p class="muted">' + (eventsOn(k).length ? 'Задач на этот день пока нет.' : 'На этот день пока ничего не запланировано.') + '</p>';
   list.forEach(function (t) {
     var meta = [];
+    if (t.time) meta.push('🕐 ' + t.time);
     if (t.main) meta.push('★ главное');
     if (t.est) meta.push('⏱ ' + fmtMin(t.est));
     var di = dueInfo(t, T); if (di) meta.push('<span class="' + (di.warm ? 'warm' : '') + '">' + di.text + '</span>');
@@ -631,12 +720,53 @@ function editTask(id) {
     '<label id="e-plan-wrap"' + (where === 'date' ? '' : ' style="display:none"') + '>День<input type="date" id="e-plan" value="' + esc(t.plan || '') + '"></label>' +
     '<label>Срок, если есть<input type="date" id="e-due" value="' + esc(t.due || '') + '"></label>' +
     '<label class="row"><input type="checkbox" id="e-main"' + (t.main ? ' checked' : '') + '> Главное дело дня</label>' +
+    '<label>Время, если важно<input type="time" id="e-time" value="' + esc(t.time || '') + '"></label>' +
     '<label>Первый шаг на 5 минут<input id="e-step" value="' + esc(t.step || '') + '" placeholder="Например: открыть документ и написать заголовок"></label>' +
     groupSection(t) +
     '<div class="sheet-btns"><button class="btn" data-act="save-task" data-id="' + esc(t.id) + '">Сохранить</button>' +
     '<button class="btn soft" data-act="close">Отмена</button>' +
     '<button class="link" data-act="drop" data-id="' + esc(t.id) + '">Уже не важно</button>' +
     '<button class="link danger" data-act="del" data-id="' + esc(t.id) + '">Удалить</button></div>');
+}
+
+function eventModal(id, day) {
+  var e = id ? findEvent(id) : null;
+  var v = e || { title: '', date: day || today(), start: '', end: '', place: '', note: '', repeat: '', until: null };
+  var btns = '<button class="btn" data-act="ev-save" data-id="' + esc(id || '') + '" data-day="' + esc(day || v.date) + '">Сохранить</button>' +
+    '<button class="btn soft" data-act="close">Отмена</button>';
+  if (e && e.repeat) btns += '<button class="link danger" data-act="ev-skip" data-id="' + esc(id) + '" data-day="' + esc(day) + '">Убрать только ' + shortDate(day) + '</button>' +
+    '<button class="link danger" data-act="ev-del" data-id="' + esc(id) + '">Удалить все повторения</button>';
+  else if (e) btns += '<button class="link danger" data-act="ev-del" data-id="' + esc(id) + '">Удалить</button>';
+  openModal('<h2>🗓 ' + (e ? 'Мероприятие' : 'Новое мероприятие') + '</h2>' +
+    (e && e.repeat ? '<p class="muted small">Повторяется каждую неделю. Изменения применятся ко всем повторениям.</p>' : '') +
+    '<label>Название<input id="v-title" value="' + esc(v.title) + '" placeholder="Например: пара по маркетингу"></label>' +
+    '<label>' + (v.repeat ? 'Первый день' : 'Дата') + '<input type="date" id="v-date" value="' + esc(v.date) + '"></label>' +
+    '<div class="time-row"><label>Начало<input type="time" id="v-start" value="' + esc(v.start) + '"></label>' +
+    '<label>Конец<input type="time" id="v-end" value="' + esc(v.end) + '"></label></div>' +
+    '<p class="muted small">Без времени — на весь день.</p>' +
+    '<label>Где<input id="v-place" value="' + esc(v.place) + '"></label>' +
+    '<label>Заметка<textarea id="v-note">' + esc(v.note) + '</textarea></label>' +
+    '<label>Повтор<select id="v-repeat"><option value="">Не повторять</option><option value="weekly"' + (v.repeat === 'weekly' ? ' selected' : '') + '>Каждую неделю</option></select></label>' +
+    '<label>Повторять до (можно не указывать)<input type="date" id="v-until" value="' + esc(v.until || '') + '"></label>' +
+    '<div class="sheet-btns">' + btns + '</div>');
+  if (!e) setTimeout(function () { var f = document.getElementById('v-title'); if (f) f.focus(); }, 50);
+}
+function saveEvent(id) {
+  var g = function (x) { return document.getElementById(x).value; };
+  var title = g('v-title').trim(), date = g('v-date'), start = g('v-start'), end = g('v-end');
+  if (!title) { toast('Напиши название.'); return; }
+  if (!date) { toast('Выбери дату.'); return; }
+  if (start && !end) end = addMin(start, 60);
+  if (!start) end = '';
+  if (start && toMin(end) <= toMin(start)) { toast('Конец должен быть позже начала.'); return; }
+  var e = id ? findEvent(id) : null;
+  if (!e) { e = { id: uid(), skip: [] }; S.events.push(e); }
+  e.title = title; e.date = date; e.start = start; e.end = end;
+  e.place = g('v-place').trim(); e.note = g('v-note').trim();
+  e.repeat = g('v-repeat'); e.until = e.repeat ? (g('v-until') || null) : null;
+  var clash = overlaps(date, start, end, e.id);
+  save(); closeModal(); render();
+  toast(clash.length ? 'Сохранила. Пересекается с «' + clash[0].title + '».' : 'Сохранила');
 }
 
 function groupSection(t) {
@@ -663,6 +793,7 @@ function saveTask(id) {
     S.tasks.forEach(function (x) { if (x.group === t.group) x.due = t.due; });
   }
   t.step = document.getElementById('e-step').value.trim();
+  t.time = document.getElementById('e-time').value || '';
   var where = document.getElementById('e-where').value;
   t.inbox = where === 'inbox';
   t.plan = where === 'today' ? T : where === 'tomorrow' ? addDays(T, 1)
@@ -777,9 +908,22 @@ var toastTimer = null;
 function toast(msg) {
   var el = document.getElementById('toast');
   el.textContent = msg;
+  el.classList.remove('act');
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function () { el.classList.remove('show'); }, 3500);
+}
+
+/* Удаление с кнопкой «Вернуть»: перед удалением запоминаем все данные,
+   и пару секунд их можно вернуть одним нажатием. */
+var undoSnap = null;
+function toastUndo(msg, snap) {
+  undoSnap = snap;
+  var el = document.getElementById('toast');
+  el.innerHTML = esc(msg) + ' <button class="toast-btn" data-act="undo">Вернуть</button>';
+  el.classList.add('show', 'act');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { el.classList.remove('show', 'act'); undoSnap = null; }, 7000);
 }
 
 /* ===== Действия ===== */
@@ -796,16 +940,40 @@ function setPlan(t, plan) {
 
 function handle(act, id, el) {
   var T = today(), D = dayOf(T), t = id ? findTask(id) : null, r;
+  var snap = /^(del|drop|ev-del|ev-skip|th-del)$/.test(act) ? JSON.stringify(S) : null;
   switch (act) {
+    case 'undo':
+      if (!undoSnap) return;
+      S = normalize(JSON.parse(undoSnap)); undoSnap = null;
+      save(); render(); toast('Вернула ✓');
+      return;
     case 'add-go': addGo(); return;
     case 'add-cancel': ui.add = newAdd(); render(); return;
     case 'when':
       ui.add.when = id; render();
       if (id !== 'date' && id !== 'multi') { var ni = document.getElementById('newTask'); if (ni) ni.focus(); }
       return;
+    case 'kind':
+      ui.add.kind = id;
+      if (id === 'event' && !ui.add.single) ui.add.single = T;
+      render();
+      var ki = document.getElementById('newTask'); if (ki) ki.focus();
+      return;
+    case 'ev-new': eventModal(null, el.dataset.day); return;
+    case 'ev-edit': eventModal(id, el.dataset.day); return;
+    case 'ev-save': saveEvent(id); return;
+    case 'ev-skip':
+      var es = findEvent(id); if (!es) return;
+      es.skip = es.skip || []; es.skip.push(el.dataset.day);
+      closeModal(); toastUndo('Убрала только ' + shortDate(el.dataset.day), snap);
+      break;
+    case 'ev-del':
+      S.events = S.events.filter(function (x) { return x.id !== id; });
+      closeModal(); toastUndo('Мероприятие удалено', snap);
+      break;
     case 'pick-day':
       var k = el.dataset.day;
-      if (ui.add.when === 'date') ui.add.single = k;
+      if (ui.add.kind === 'event' || ui.add.when === 'date') ui.add.single = k;
       else { var i = ui.add.multi.indexOf(k); if (i >= 0) ui.add.multi.splice(i, 1); else ui.add.multi.push(k); }
       render(); return;
     case 'mini-prev': case 'mini-next':
@@ -857,12 +1025,13 @@ function handle(act, id, el) {
       if (!t) return;
       t.status = 'dropped'; t.dropDate = T;
       if (modalOpen()) closeModal();
-      toast('Отпустила. Это тоже решение.');
+      toastUndo('Отпустила. Это тоже решение.', snap);
       break;
     case 'del':
       if (!t) return;
       S.tasks = S.tasks.filter(function (x) { return x.id !== id; });
       if (modalOpen()) closeModal();
+      toastUndo('Дело удалено', snap);
       break;
     case 'r-full': case 'r-min':
       S.rlog[T] = S.rlog[T] || {};
@@ -907,6 +1076,7 @@ function handle(act, id, el) {
     case 'save-thought': saveThought(); return;
     case 'th-del':
       S.thoughts = S.thoughts.filter(function (x) { return x.id !== id; });
+      toastUndo('Запись удалена', snap);
       break;
     case 'settings': draft = null; settingsModal(); return;
     case 'r-add':
@@ -961,7 +1131,12 @@ document.addEventListener('input', function (e) {
     return;
   }
   if (e.target.dataset && e.target.dataset.step) { ui.add.steps[e.target.dataset.step] = e.target.value; return; }
-  if (e.target.dataset && e.target.dataset.add === 'due') { ui.add.due = e.target.value; return; }
+  if (e.target.dataset && e.target.dataset.add) {
+    var key = e.target.dataset.add;
+    ui.add[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    if (key === 'repeat') render();
+    return;
+  }
   if (e.target.dataset && e.target.dataset.input === 'praise') { dayOf(today()).praise = e.target.value; save(); }
 });
 document.addEventListener('change', function (e) {
