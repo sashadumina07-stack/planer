@@ -304,3 +304,4 @@ textarea { min-height: 64px; resize: vertical; }
   border: 0; background: var(--sage); color: var(--on-sage); border-radius: 10px;
   padding: 8px 14px; min-height: 36px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
+.btn.gcal { background: var(--ev-bg); color: var(--dot-ev); width: 100%; }

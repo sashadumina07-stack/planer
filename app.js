@@ -347,12 +347,14 @@ function addGo() {
     if (A.start && !end) end = addMin(A.start, 60);
     if (A.start && toMin(end) <= toMin(A.start)) { toast('Конец должен быть позже начала.'); return; }
     var clash = overlaps(d, A.start, end);
-    S.events.push({ id: uid(), title: text, date: d, start: A.start || '', end: A.start ? end : '', place: A.place.trim(), note: '',
+    var newId = uid();
+    S.events.push({ id: newId, title: text, date: d, start: A.start || '', end: A.start ? end : '', place: A.place.trim(), note: '',
       repeat: A.repeat ? 'weekly' : '', until: A.repeat && A.until ? A.until : null, skip: [] });
     ui.add = newAdd();
     save(); render();
-    toast(clash.length ? 'Добавила. Пересекается с «' + clash[0].title + '» — проверь, точно ли успеешь.'
-                       : 'Добавила: ' + shortDate(d) + (A.start ? ', ' + A.start + '–' + end : ', весь день') + (A.repeat ? ', каждую неделю' : ''));
+    toastAction(clash.length ? 'Добавила. Пересекается с «' + clash[0].title + '» — проверь, точно ли успеешь.'
+                             : 'Добавила: ' + shortDate(d) + (A.start ? ', ' + A.start + '–' + end : ', весь день') + (A.repeat ? ', каждую неделю' : ''),
+      '📅 В Google', 'ev-google', newId);
     return;
   }
   var when = A.when || 'inbox', due = A.due || null, msg;
@@ -729,11 +731,35 @@ function editTask(id) {
     '<button class="link danger" data-act="del" data-id="' + esc(t.id) + '">Удалить</button></div>');
 }
 
+/* Google Календарь: открываем его страницу «новое мероприятие» с уже заполненными полями.
+   Напоминание ставит сам Google Календарь (по умолчанию — за 30 минут). */
+function gcalUrl(e) {
+  function stamp(d, t) { return d.replace(/-/g, '') + (t ? 'T' + t.replace(':', '') + '00' : ''); }
+  var dates = e.start ? stamp(e.date, e.start) + '/' + stamp(e.date, evEnd(e))
+                      : stamp(e.date) + '/' + stamp(addDays(e.date, 1));
+  var p = { action: 'TEMPLATE', text: e.title, dates: dates };
+  if (e.place) p.location = e.place;
+  if (e.note) p.details = e.note;
+  try { p.ctz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (er) {}
+  if (e.repeat === 'weekly') p.recur = 'RRULE:FREQ=WEEKLY' + (e.until ? ';UNTIL=' + e.until.replace(/-/g, '') + 'T235959Z' : '');
+  return 'https://calendar.google.com/calendar/render?' + Object.keys(p).map(function (k) {
+    return k + '=' + encodeURIComponent(p[k]);
+  }).join('&');
+}
+function sendToGoogle(id) {
+  var e = findEvent(id); if (!e) return;
+  var w = window.open(gcalUrl(e), '_blank');
+  if (!w) location.href = gcalUrl(e);
+  e.gcal = Date.now();
+  save();
+}
+
 function eventModal(id, day) {
   var e = id ? findEvent(id) : null;
   var v = e || { title: '', date: day || today(), start: '', end: '', place: '', note: '', repeat: '', until: null };
   var btns = '<button class="btn" data-act="ev-save" data-id="' + esc(id || '') + '" data-day="' + esc(day || v.date) + '">Сохранить</button>' +
     '<button class="btn soft" data-act="close">Отмена</button>';
+  if (e) btns = '<button class="btn gcal" data-act="ev-google" data-id="' + esc(id) + '">📅 В Google Календарь</button>' + btns;
   if (e && e.repeat) btns += '<button class="link danger" data-act="ev-skip" data-id="' + esc(id) + '" data-day="' + esc(day) + '">Убрать только ' + shortDate(day) + '</button>' +
     '<button class="link danger" data-act="ev-del" data-id="' + esc(id) + '">Удалить все повторения</button>';
   else if (e) btns += '<button class="link danger" data-act="ev-del" data-id="' + esc(id) + '">Удалить</button>';
@@ -748,6 +774,9 @@ function eventModal(id, day) {
     '<label>Заметка<textarea id="v-note">' + esc(v.note) + '</textarea></label>' +
     '<label>Повтор<select id="v-repeat"><option value="">Не повторять</option><option value="weekly"' + (v.repeat === 'weekly' ? ' selected' : '') + '>Каждую неделю</option></select></label>' +
     '<label>Повторять до (можно не указывать)<input type="date" id="v-until" value="' + esc(v.until || '') + '"></label>' +
+    (e && e.gcal ? '<p class="muted small">Уже отправляла в Google Календарь ' + shortDate(keyOf(new Date(e.gcal))) +
+      '. Если меняла время или место — отправь ещё раз, а старое событие удали в Google Календаре.</p>' : '') +
+    (e && e.repeat && e.skip && e.skip.length ? '<p class="muted small">Убранные отдельные дни в Google не переносятся — их там нужно удалить вручную.</p>' : '') +
     '<div class="sheet-btns">' + btns + '</div>');
   if (!e) setTimeout(function () { var f = document.getElementById('v-title'); if (f) f.focus(); }, 50);
 }
@@ -917,6 +946,13 @@ function toast(msg) {
 /* Удаление с кнопкой «Вернуть»: перед удалением запоминаем все данные,
    и пару секунд их можно вернуть одним нажатием. */
 var undoSnap = null;
+function toastAction(msg, label, act, id) {
+  var el = document.getElementById('toast');
+  el.innerHTML = esc(msg) + ' <button class="toast-btn" data-act="' + act + '" data-id="' + esc(id) + '">' + label + '</button>';
+  el.classList.add('show', 'act');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { el.classList.remove('show', 'act'); }, 8000);
+}
 function toastUndo(msg, snap) {
   undoSnap = snap;
   var el = document.getElementById('toast');
@@ -962,6 +998,11 @@ function handle(act, id, el) {
     case 'ev-new': eventModal(null, el.dataset.day); return;
     case 'ev-edit': eventModal(id, el.dataset.day); return;
     case 'ev-save': saveEvent(id); return;
+    case 'ev-google':
+      sendToGoogle(id);
+      if (modalOpen()) closeModal();
+      document.getElementById('toast').classList.remove('show', 'act');
+      return;
     case 'ev-skip':
       var es = findEvent(id); if (!es) return;
       es.skip = es.skip || []; es.skip.push(el.dataset.day);
