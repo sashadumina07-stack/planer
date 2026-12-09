@@ -85,6 +85,7 @@ function normalize(s) {
   s.need = s.need || {};      // { дата: [id рутин «по необходимости», добавленных на этот день] }
   s.days = s.days || {};      // { дата: { closed, hard, praise, free } }
   s.thoughts = s.thoughts || [];
+  s.groups = s.groups || [];  // подготовка на несколько дней: { id, title, due }
   s.settings = s.settings || { free: 300 };
   return s;
 }
@@ -94,7 +95,14 @@ function load() {
   return normalize(s);
 }
 var S = load();
-var ui = { later: false, thoughts: false, hardAll: false };
+function newAdd() { return { text: '', when: '', single: null, multi: [], steps: {}, due: '', ym: null }; }
+function findGroup(id) { for (var i = 0; i < S.groups.length; i++) if (S.groups[i].id === id) return S.groups[i]; return null; }
+/* Текст дела для списков: у дней подготовки — «Кр по испанскому → составить план» */
+function fullText(t) {
+  var g = t.group ? findGroup(t.group) : null;
+  return g ? '📚 ' + esc(g.title) + ' → ' + esc(t.text) : esc(t.text);
+}
+var ui = { add: newAdd(), later: false, thoughts: false, hardAll: false, view: 'today', calDay: null, calMonth: null };
 
 function save() {
   S.updatedAt = Date.now();
@@ -145,8 +153,8 @@ function plannedMin(T, D) {
 function doneItems(k) {
   var a = [];
   S.tasks.forEach(function (t) {
-    if (t.status === 'done' && t.doneDate === k) a.push((t.main ? '★ ' : '') + esc(t.text));
-    else if (t.progress && t.progress[k]) a.push(esc(t.text) + ' <span class="muted">— продвинулась</span>');
+    if (t.status === 'done' && t.doneDate === k) a.push((t.main ? '★ ' : '') + fullText(t));
+    else if (t.progress && t.progress[k]) a.push(fullText(t) + ' <span class="muted">— продвинулась</span>');
   });
   var log = S.rlog[k] || {};
   Object.keys(log).forEach(function (id) {
@@ -181,7 +189,11 @@ function btn(act, id, label, cls) {
 function render() {
   var T = today(), D = dayOf(T), h = '';
   h += header(T, D);
-  if (D.closed) {
+  h += '<nav class="views"><button class="view' + (ui.view === 'today' ? ' on' : '') + '" data-act="view-today">Сегодня</button>' +
+    '<button class="view' + (ui.view === 'cal' ? ' on' : '') + '" data-act="view-cal">Календарь</button></nav>';
+  if (ui.view === 'cal') {
+    h += calendarView(T);
+  } else if (D.closed) {
     h += closedView(T);
   } else {
     h += addBox();
@@ -215,12 +227,80 @@ function header(T, D) {
     '</div></header>';
 }
 
+var WHEN = [['today', 'Сегодня'], ['tomorrow', 'Завтра'], ['date', '📅 Выбрать день'], ['multi', '📚 Несколько дней'], ['later', 'Потом'], ['inbox', 'Во входящие']];
+
 function addBox() {
-  return '<section class="card add">' +
-    '<input id="newTask" autocomplete="off" placeholder="Что крутится в голове? Запиши и отпусти…">' +
-    '<div class="add-btns"><button class="btn" data-act="add-inbox">Во входящие</button>' +
-    '<button class="btn soft" data-act="add-today">На сегодня</button></div>' +
-    '<div class="hint">Enter — во входящие. Записанное не потеряется, его можно выкинуть из головы.</div></section>';
+  var A = ui.add, T = today();
+  var h = '<section class="card add">' +
+    '<input id="newTask" autocomplete="off" value="' + esc(A.text) + '" placeholder="Что крутится в голове? Запиши и отпусти…">';
+  if (!A.text.trim()) return h + '<div class="hint">Начни писать — и сразу выберешь, когда это сделать.</div></section>';
+  h += '<div class="when"><div class="when-label">Когда сделаю?</div><div class="btns">' +
+    WHEN.map(function (w) { return '<button class="chip' + (A.when === w[0] ? ' primary' : '') + '" data-act="when" data-id="' + w[0] + '">' + w[1] + '</button>'; }).join('') + '</div>';
+  if (A.when === 'date') {
+    h += '<p class="muted small">Нажми на день:</p>' + miniCal(A.ym || T.slice(0, 7), A.single ? [A.single] : []);
+  }
+  if (A.when === 'multi') {
+    h += '<p class="muted small">Отметь дни, когда будешь готовиться. Можно выбрать пару дней сейчас, а остальные добавить потом — нажми на это дело в списке.</p>' +
+      miniCal(A.ym || T.slice(0, 7), A.multi);
+    var days = A.multi.slice().sort();
+    if (days.length) {
+      h += '<div class="steps-list">';
+      days.forEach(function (d, i) {
+        var dd = parseKey(d);
+        h += '<div class="step-row"><div class="step-date">' + WD_SHORT[dd.getDay()] + ', ' + shortDate(d) + '</div>' +
+          '<input data-step="' + d + '" value="' + esc(A.steps[d] || '') + '" placeholder="' +
+          (i === 0 ? 'Мини-план, например: составить план подготовки' : 'Мини-план на этот день (можно потом)') + '"></div>';
+      });
+      h += '</div>';
+    }
+  }
+  h += '<label class="due-row">' + (A.when === 'multi' ? 'Когда сама кр / дедлайн' : 'Срок, если есть') +
+    '<input type="date" data-add="due" value="' + esc(A.due) + '"></label>' +
+    '<div class="add-btns"><button class="btn" data-act="add-go">Добавить</button><button class="btn soft" data-act="add-cancel">Отмена</button></div></div>';
+  return h + '</section>';
+}
+
+/* Маленький календарь для выбора дней (прошедшие дни выбрать нельзя) */
+function miniCal(ym, selected) {
+  var T = today(), y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1;
+  var lead = (new Date(y, m, 1).getDay() + 6) % 7, days = new Date(y, m + 1, 0).getDate();
+  var h = '<div class="mini-cal"><div class="cal-head"><button class="mini" data-act="mini-prev" aria-label="Назад">‹</button>' +
+    '<b>' + MONTHS_NOM[m] + ' ' + y + '</b><button class="mini" data-act="mini-next" aria-label="Вперёд">›</button></div><div class="cal-grid">' +
+    ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(function (w) { return '<div class="cal-wd">' + w + '</div>'; }).join('');
+  for (var i = 0; i < lead; i++) h += '<div></div>';
+  for (var d = 1; d <= days; d++) {
+    var k = y + '-' + pad(m + 1) + '-' + pad(d), busy = planned(k).filter(function (t) { return t.status === 'open'; }).length;
+    h += '<button class="mc-cell' + (k === T ? ' today' : '') + (selected.indexOf(k) >= 0 ? ' sel' : '') + '"' +
+      (k < T ? ' disabled' : ' data-act="pick-day" data-day="' + k + '"') + '>' + d + (busy ? '<i class="dot"></i>' : '') + '</button>';
+  }
+  return h + '</div></div>';
+}
+
+function addGo() {
+  var A = ui.add, T = today(), text = A.text.trim();
+  if (!text) { var i0 = document.getElementById('newTask'); if (i0) i0.focus(); return; }
+  var when = A.when || 'inbox', due = A.due || null, msg;
+  var base = { inbox: false, main: false, est: 0, due: due, step: '', status: 'open', created: T };
+  function task(extra) { var t = { id: uid() }; for (var k in base) t[k] = base[k]; for (var e in extra) t[e] = extra[e]; return t; }
+  if (when === 'multi') {
+    if (!A.multi.length) { toast('Отметь в календаре хотя бы один день подготовки.'); return; }
+    var gid = uid();
+    S.groups.push({ id: gid, title: text, due: due });
+    A.multi.slice().sort().forEach(function (d) { S.tasks.push(task({ text: (A.steps[d] || '').trim() || 'Подготовка', group: gid, plan: d })); });
+    msg = 'Подготовка расписана на ' + A.multi.length + ' ' + plural(A.multi.length, 'день', 'дня', 'дней') + '.';
+  } else if (when === 'date') {
+    if (!A.single) { toast('Нажми на день в календаре.'); return; }
+    S.tasks.push(task({ text: text, plan: A.single }));
+    msg = 'Записала на ' + shortDate(A.single);
+  } else {
+    var plan = when === 'today' ? T : when === 'tomorrow' ? addDays(T, 1) : null;
+    S.tasks.push(task({ text: text, plan: plan, inbox: when === 'inbox' }));
+    msg = when === 'today' ? 'Добавила на сегодня' : when === 'tomorrow' ? 'Записала на завтра' : when === 'later' ? 'Отложила в «Потом»' : 'Записано. Можно отпустить эту мысль.';
+  }
+  ui.add = newAdd();
+  save(); render();
+  var again = document.getElementById('newTask'); if (again) again.focus();
+  toast(msg);
 }
 
 function carryCard(T) {
@@ -229,7 +309,7 @@ function carryCard(T) {
   var h = '<section class="card soft-amber"><h2>Не дошли руки — это нормально</h2>' +
     '<p class="muted">Реши спокойно, что с ними делать. «Уже не важно» — тоже хороший ответ.</p>';
   list.forEach(function (t) {
-    h += '<div class="row-item"><div class="t-text">' + esc(t.text) + '</div><div class="btns">' +
+    h += '<div class="row-item"><div class="t-text">' + fullText(t) + '</div><div class="btns">' +
       btn('carry-today', t.id, 'Сегодня') + btn('carry-tomorrow', t.id, 'Завтра') +
       btn('carry-later', t.id, 'Потом') + btn('drop', t.id, 'Уже не важно', 'ghost') + '</div></div>';
   });
@@ -297,7 +377,7 @@ function taskRow(t, T) {
   if (part && !done) meta.push('<span class="ok">продвинулась сегодня ✓</span>');
   var h = '<div class="task' + (done ? ' done' : '') + '">' +
     '<button class="chk' + (done ? ' on' : '') + '" data-act="toggle" data-id="' + esc(t.id) + '" aria-label="Готово">' + (done ? '✓' : '') + '</button>' +
-    '<div class="t-body" data-act="edit" data-id="' + esc(t.id) + '"><div class="t-text">' + esc(t.text) + '</div>' +
+    '<div class="t-body" data-act="edit" data-id="' + esc(t.id) + '">' + groupLine(t) + '<div class="t-text">' + esc(t.text) + '</div>' +
     (meta.length ? '<div class="t-meta">' + meta.join(' · ') + '</div>' : '') + '</div>' +
     '<div class="t-acts">' +
     (done ? '' : '<button class="mini" data-act="part" data-id="' + esc(t.id) + '" title="Продвинулась, но не закончила">½</button>') +
@@ -335,7 +415,7 @@ function inboxBlock() {
   if (!list.length) return '';
   var h = '<section class="card"><div class="card-head"><h2>Входящие</h2><span class="muted small">разбери, когда будет минутка</span></div>';
   list.forEach(function (t) {
-    h += '<div class="row-item"><div class="t-text t-body" data-act="edit" data-id="' + esc(t.id) + '">' + esc(t.text) + '</div><div class="btns">' +
+    h += '<div class="row-item"><div class="t-text t-body" data-act="edit" data-id="' + esc(t.id) + '">' + fullText(t) + '</div><div class="btns">' +
       btn('to-today', t.id, 'Сегодня') + btn('to-main', t.id, '☆ Главное') + btn('to-later', t.id, 'Потом') +
       btn('del', t.id, '✕', 'ghost') + '</div></div>';
   });
@@ -355,7 +435,7 @@ function laterBlock(T) {
     var di = dueInfo(t, T);
     if (di) meta.push('<span class="' + (di.warm ? 'warm' : '') + '">' + di.text + '</span>');
     if (t.est) meta.push('⏱ ' + fmtMin(t.est));
-    h += '<div class="row-item"><div class="t-body" data-act="edit" data-id="' + esc(t.id) + '"><div class="t-text">' + esc(t.text) + '</div>' +
+    h += '<div class="row-item"><div class="t-body" data-act="edit" data-id="' + esc(t.id) + '"><div class="t-text">' + fullText(t) + '</div>' +
       (meta.length ? '<div class="t-meta">' + meta.join(' · ') + '</div>' : '') + '</div>' +
       '<div class="btns">' + btn('to-today', t.id, 'Сегодня') + btn('drop', t.id, 'Уже не важно', 'ghost') + '</div></div>';
   });
@@ -398,6 +478,124 @@ function thoughtsBlock() {
   return h + '</section>';
 }
 
+/* ===== Календарь =====
+   Прошлые дни показывают только сделанное (не «что не успела»), будущие — что запланировано и сроки. */
+function shiftMonth(ym, n) {
+  var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + n;
+  var d = new Date(y, m, 1);
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1);
+}
+var MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+
+function planned(k) { return S.tasks.filter(function (t) { return t.plan === k && !t.inbox && t.status !== 'dropped'; }); }
+function dueOn(k) {
+  var seen = {};
+  return S.tasks.filter(function (t) {
+    if (t.due !== k || t.status !== 'open') return false;
+    if (t.group) { if (seen[t.group]) return false; seen[t.group] = 1; }
+    return true;
+  });
+}
+function groupTasks(gid) {
+  return S.tasks.filter(function (x) { return x.group === gid && x.status !== 'dropped'; })
+    .sort(function (a, b) { return (a.plan || '9999').localeCompare(b.plan || '9999'); });
+}
+function dueWhere(t) {
+  if (t.group) {
+    var ds = groupTasks(t.group).filter(function (x) { return x.plan; }).map(function (x) { return shortDate(x.plan); });
+    return ds.length ? 'готовлюсь: ' + ds.join(', ') : 'дни подготовки ещё не выбраны';
+  }
+  return t.plan ? 'делаю ' + shortDate(t.plan) : t.inbox ? 'во входящих' : 'в «Потом», без даты';
+}
+function groupLine(t) {
+  var g = t.group ? findGroup(t.group) : null;
+  if (!g) return '';
+  var list = groupTasks(g.id), n = list.indexOf(t) + 1;
+  return '<div class="t-group">📚 ' + esc(g.title) + (list.length > 1 && n ? ' · день ' + n + ' из ' + list.length : '') + '</div>';
+}
+
+function calendarView(T) {
+  var ym = ui.calMonth || T.slice(0, 7);
+  var sel = ui.calDay || T;
+  var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1;
+  var first = new Date(y, m, 1), lead = (first.getDay() + 6) % 7;   // неделя с понедельника
+  var days = new Date(y, m + 1, 0).getDate();
+  var h = '<section class="card cal"><div class="cal-head">' +
+    '<button class="mini" data-act="cal-prev" aria-label="Предыдущий месяц">‹</button>' +
+    '<h2>' + MONTHS_NOM[m] + ' ' + y + '</h2>' +
+    '<button class="mini" data-act="cal-next" aria-label="Следующий месяц">›</button></div>' +
+    '<div class="cal-grid">' + ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(function (w) { return '<div class="cal-wd">' + w + '</div>'; }).join('');
+  for (var i = 0; i < lead; i++) h += '<div></div>';
+  for (var d = 1; d <= days; d++) {
+    var k = y + '-' + pad(m + 1) + '-' + pad(d), marks = '';
+    if (k < T) {
+      var n = doneItems(k).length;
+      if (n) marks = '<span class="cal-done">✓' + n + '</span>';
+    } else {
+      var open = planned(k).filter(function (t) { return t.status === 'open'; }).length;
+      for (var j = 0; j < Math.min(open, 3); j++) marks += '<i class="dot"></i>';
+      if (open > 3) marks += '<span class="cal-more">+' + (open - 3) + '</span>';
+      if (dueOn(k).length) marks += '<i class="dot due"></i>';
+    }
+    h += '<button class="cal-cell' + (k === T ? ' today' : '') + (k === sel ? ' sel' : '') + (k < T ? ' past' : '') +
+      '" data-act="cal-day" data-day="' + k + '"><span class="cal-num">' + d + '</span><span class="cal-marks">' + marks + '</span></button>';
+  }
+  h += '</div><div class="cal-legend muted small"><span><i class="dot"></i> дела</span><span><i class="dot due"></i> срок</span><span><span class="cal-done">✓</span> сделано</span>' +
+    (sel !== T || ym !== T.slice(0, 7) ? '<button class="link" data-act="cal-today">К сегодня</button>' : '') + '</div></section>';
+  return h + calDayPanel(sel, T);
+}
+
+function calDayPanel(k, T) {
+  var d = parseKey(k), n = diff(T, k);
+  var rel = n === 0 ? ' · сегодня' : n === 1 ? ' · завтра' : n === -1 ? ' · вчера' : '';
+  var h = '<section class="card"><div class="card-head"><h2>' + WD[d.getDay()].replace(/^./, function (c) { return c.toUpperCase(); }) + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + rel + '</h2></div>';
+  if (k < T) {
+    var items = doneItems(k);
+    h += items.length ? '<p class="muted small">Что ты сделала в этот день:</p><ul class="done-list"><li>' + items.join('</li><li>') + '</li></ul>'
+                      : '<p class="muted">В этот день ничего не отмечено. Отдыхать — тоже нормально.</p>';
+    var pr = (S.days[k] || {}).praise;
+    if (pr) h += '<p class="facts">💚 ' + esc(pr) + '</p>';
+    return h + '</section>';
+  }
+  var list = planned(k), dues = dueOn(k).filter(function (t) { return t.plan !== k; });
+  var wd = d.getDay(), routineMin = 0, rNames = [];
+  S.routines.forEach(function (r) { if (r.mode === 'days' && r.days.indexOf(wd) >= 0) { routineMin += +r.fullMin || 0; rNames.push(r.emoji + ' ' + r.name); } });
+  var taskMin = 0; list.forEach(function (t) { taskMin += +t.est || 0; });
+  if (!list.length) h += '<p class="muted">На этот день пока ничего не запланировано.</p>';
+  list.forEach(function (t) {
+    var meta = [];
+    if (t.main) meta.push('★ главное');
+    if (t.est) meta.push('⏱ ' + fmtMin(t.est));
+    var di = dueInfo(t, T); if (di) meta.push('<span class="' + (di.warm ? 'warm' : '') + '">' + di.text + '</span>');
+    h += '<div class="task' + (t.status === 'done' ? ' done' : '') + '">' +
+      '<button class="chk' + (t.status === 'done' ? ' on' : '') + '" data-act="toggle" data-id="' + esc(t.id) + '" aria-label="Готово">' + (t.status === 'done' ? '✓' : '') + '</button>' +
+      '<div class="t-body" data-act="edit" data-id="' + esc(t.id) + '">' + groupLine(t) + '<div class="t-text">' + esc(t.text) + '</div>' +
+      (meta.length ? '<div class="t-meta">' + meta.join(' · ') + '</div>' : '') + '</div></div>';
+  });
+  if (dues.length) {
+    h += '<p class="muted small" style="margin-top:12px">Срок в этот день:</p>';
+    dues.forEach(function (t) {
+      h += '<div class="row-item"><div class="t-body" data-act="edit" data-id="' + esc(t.id) + '"><div class="t-text">⏳ ' + (t.group ? esc((findGroup(t.group) || {}).title || t.text) : esc(t.text)) + '</div>' +
+        '<div class="t-meta">' + dueWhere(t) + '</div></div></div>';
+    });
+  }
+  if (rNames.length) h += '<p class="muted small" style="margin-top:12px">Рутина: ' + esc(rNames.join(', ')) + '</p>';
+  h += '<p class="muted small">Уже занято примерно ' + fmtMin(routineMin + taskMin) + ' из ~' + fmtMin(S.settings.free) + ' свободного времени.</p>';
+  h += '<div class="add-btns"><input id="calTask" autocomplete="off" placeholder="Вписать дело на этот день…">' +
+    '<button class="btn" data-act="cal-add">Добавить</button></div>';
+  return h + '</section>';
+}
+
+function addToDay(k) {
+  var input = document.getElementById('calTask');
+  var text = input ? input.value.trim() : '';
+  if (!text) { if (input) input.focus(); return; }
+  S.tasks.push({ id: uid(), text: text, inbox: false, plan: k, main: false, est: 0, due: null, step: '', status: 'open', created: today() });
+  save(); render();
+  var again = document.getElementById('calTask'); if (again) again.focus();
+  toast('Записала на ' + shortDate(k));
+}
+
 /* ===== Окна ===== */
 function openModal(html) {
   var m = document.getElementById('modal');
@@ -422,8 +620,9 @@ function editTask(id) {
   var T = today();
   var where = t.inbox ? 'inbox' : t.plan === T ? 'today' : t.plan === addDays(T, 1) ? 'tomorrow' : t.plan ? 'date' : 'later';
   var sel = function (v) { return where === v ? ' selected' : ''; };
-  openModal('<h2>Дело</h2>' +
-    '<label>Что сделать<textarea id="e-text">' + esc(t.text) + '</textarea></label>' +
+  var g = t.group ? findGroup(t.group) : null;
+  openModal('<h2>' + (g ? '📚 ' + esc(g.title) : 'Дело') + '</h2>' +
+    '<label>' + (g ? 'Мини-план на этот день' : 'Что сделать') + '<textarea id="e-text">' + esc(t.text) + '</textarea></label>' +
     '<label>Сколько примерно займёт<select id="e-est">' + options(EST, t.est || 0, function (v) { return v ? fmtMin(v) : 'не знаю'; }) + '</select></label>' +
     '<label>Когда делаю<select id="e-where">' +
       '<option value="today"' + sel('today') + '>Сегодня</option><option value="tomorrow"' + sel('tomorrow') + '>Завтра</option>' +
@@ -433,10 +632,23 @@ function editTask(id) {
     '<label>Срок, если есть<input type="date" id="e-due" value="' + esc(t.due || '') + '"></label>' +
     '<label class="row"><input type="checkbox" id="e-main"' + (t.main ? ' checked' : '') + '> Главное дело дня</label>' +
     '<label>Первый шаг на 5 минут<input id="e-step" value="' + esc(t.step || '') + '" placeholder="Например: открыть документ и написать заголовок"></label>' +
+    groupSection(t) +
     '<div class="sheet-btns"><button class="btn" data-act="save-task" data-id="' + esc(t.id) + '">Сохранить</button>' +
     '<button class="btn soft" data-act="close">Отмена</button>' +
     '<button class="link" data-act="drop" data-id="' + esc(t.id) + '">Уже не важно</button>' +
     '<button class="link danger" data-act="del" data-id="' + esc(t.id) + '">Удалить</button></div>');
+}
+
+function groupSection(t) {
+  var g = t.group ? findGroup(t.group) : null;
+  if (!g) return '';
+  var h = '<h3>Все дни подготовки</h3><ul class="done-list plain">';
+  groupTasks(g.id).forEach(function (x) {
+    h += '<li>' + (x.status === 'done' ? '✓ ' : '○ ') + (x.plan ? shortDate(x.plan) : 'без даты') + ' — ' + esc(x.text) + (x.id === t.id ? ' <span class="muted">(это)</span>' : '') + '</li>';
+  });
+  return h + '</ul><label>Добавить ещё день подготовки<input type="date" id="g-date" min="' + today() + '"></label>' +
+    '<input id="g-step" placeholder="Мини-план на этот день (можно потом)" style="margin-top:6px">' +
+    '<div class="sheet-btns"><button class="chip" data-act="g-add" data-id="' + esc(t.id) + '">＋ Добавить день</button></div>';
 }
 
 function saveTask(id) {
@@ -446,6 +658,10 @@ function saveTask(id) {
   if (text) t.text = text;
   t.est = +document.getElementById('e-est').value || 0;
   t.due = document.getElementById('e-due').value || null;
+  if (t.group) {  // срок общий для всех дней подготовки
+    var g = findGroup(t.group); if (g) g.due = t.due;
+    S.tasks.forEach(function (x) { if (x.group === t.group) x.due = t.due; });
+  }
   t.step = document.getElementById('e-step').value.trim();
   var where = document.getElementById('e-where').value;
   t.inbox = where === 'inbox';
@@ -462,7 +678,7 @@ function saveTask(id) {
 function stepModal(id) {
   var t = findTask(id); if (!t) return;
   openModal('<h2>👣 С чего начать?</h2><p class="muted">Большое дело страшно начинать целиком. Какой самый маленький шаг можно сделать за 5 минут?</p>' +
-    '<p><b>' + esc(t.text) + '</b></p>' +
+    '<p><b>' + fullText(t) + '</b></p>' +
     '<label>Первый шаг<input id="s-step" placeholder="Например: открыть файл и написать план из трёх пунктов"></label>' +
     '<div class="sheet-btns"><button class="btn" data-act="save-step" data-id="' + esc(t.id) + '">Готово</button><button class="btn soft" data-act="close">Отмена</button></div>');
   setTimeout(function () { var el = document.getElementById('s-step'); if (el) el.focus(); }, 50);
@@ -567,16 +783,6 @@ function toast(msg) {
 }
 
 /* ===== Действия ===== */
-function addTask(toToday) {
-  var input = document.getElementById('newTask');
-  var text = input ? input.value.trim() : '';
-  if (!text) { if (input) input.focus(); return; }
-  var T = today();
-  S.tasks.push({ id: uid(), text: text, inbox: !toToday, plan: toToday ? T : null, main: false, est: 0, due: null, step: '', status: 'open', created: T });
-  save(); render();
-  var again = document.getElementById('newTask'); if (again) again.focus();
-  toast(toToday ? 'Добавила на сегодня' : 'Записано. Можно отпустить эту мысль.');
-}
 
 function setPlan(t, plan) {
   var T = today();
@@ -591,8 +797,26 @@ function setPlan(t, plan) {
 function handle(act, id, el) {
   var T = today(), D = dayOf(T), t = id ? findTask(id) : null, r;
   switch (act) {
-    case 'add-inbox': addTask(false); return;
-    case 'add-today': addTask(true); return;
+    case 'add-go': addGo(); return;
+    case 'add-cancel': ui.add = newAdd(); render(); return;
+    case 'when':
+      ui.add.when = id; render();
+      if (id !== 'date' && id !== 'multi') { var ni = document.getElementById('newTask'); if (ni) ni.focus(); }
+      return;
+    case 'pick-day':
+      var k = el.dataset.day;
+      if (ui.add.when === 'date') ui.add.single = k;
+      else { var i = ui.add.multi.indexOf(k); if (i >= 0) ui.add.multi.splice(i, 1); else ui.add.multi.push(k); }
+      render(); return;
+    case 'mini-prev': case 'mini-next':
+      ui.add.ym = shiftMonth(ui.add.ym || T.slice(0, 7), act === 'mini-next' ? 1 : -1); render(); return;
+    case 'g-add':
+      if (!t) return;
+      var gd = document.getElementById('g-date').value;
+      if (!gd) { toast('Выбери дату.'); return; }
+      S.tasks.push({ id: uid(), text: document.getElementById('g-step').value.trim() || 'Подготовка', group: t.group, plan: gd, inbox: false, main: false, est: 0, due: t.due, step: '', status: 'open', created: T });
+      save(); render(); editTask(id); toast('Добавила день подготовки: ' + shortDate(gd));
+      return;
     case 'toggle':
       if (!t) return;
       if (t.status === 'done') { t.status = 'open'; t.doneDate = null; }
@@ -670,6 +894,13 @@ function handle(act, id, el) {
       break;
     case 'reopen': D.closed = false; break;
     case 'fold-later': ui.later = !ui.later; render(); return;
+    case 'view-today': ui.view = 'today'; render(); return;
+    case 'view-cal': ui.view = 'cal'; render(); return;
+    case 'cal-day': ui.calDay = el.dataset.day; render(); return;
+    case 'cal-prev': case 'cal-next':
+      ui.calMonth = shiftMonth(ui.calMonth || T.slice(0, 7), act === 'cal-next' ? 1 : -1); render(); return;
+    case 'cal-today': ui.calDay = T; ui.calMonth = T.slice(0, 7); render(); return;
+    case 'cal-add': addToDay(ui.calDay || T); return;
     case 'fold-thoughts': ui.thoughts = !ui.thoughts; render(); return;
     case 'breathe': breathe(); return;
     case 'thought': thoughtModal(); return;
@@ -713,11 +944,24 @@ document.addEventListener('click', function (e) {
   handle(el.dataset.act, el.dataset.id, el);
 });
 document.addEventListener('keydown', function (e) {
-  if (e.target.id === 'newTask' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTask(false); }
+  if (e.target.id === 'newTask' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addGo(); }
+  if (e.target.id === 'calTask' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addToDay(ui.calDay || today()); }
   if (e.target.id === 's-step' && e.key === 'Enter') { e.preventDefault(); handle('save-step', document.querySelector('[data-act="save-step"]').dataset.id); }
   if (e.key === 'Escape' && modalOpen()) { draft = null; closeModal(); }
 });
 document.addEventListener('input', function (e) {
+  if (e.target.id === 'newTask') {
+    var had = !!ui.add.text.trim();
+    ui.add.text = e.target.value;
+    if (had !== !!ui.add.text.trim()) {  // плашка «Когда сделаю?» появляется или прячется
+      render();
+      var inp = document.getElementById('newTask');
+      inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.step) { ui.add.steps[e.target.dataset.step] = e.target.value; return; }
+  if (e.target.dataset && e.target.dataset.add === 'due') { ui.add.due = e.target.value; return; }
   if (e.target.dataset && e.target.dataset.input === 'praise') { dayOf(today()).praise = e.target.value; save(); }
 });
 document.addEventListener('change', function (e) {

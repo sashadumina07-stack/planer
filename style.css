@@ -26,6 +26,8 @@
   --lav-line: light-dark(#ddd8ef, #3e3858);
   --danger: light-dark(#b0624f, #e08f7b);
   --chk: light-dark(#cfc7b8, #5b544b);
+  --dot-task: light-dark(#1f9d55, #3ddc84);  /* яркие точки дел в календаре */
+  --dot-due: light-dark(#f08c00, #ffb020);
   --radius: 20px;
   --shadow: 0 2px 10px rgba(80, 65, 40, .06);
 }
@@ -214,3 +216,55 @@ textarea { min-height: 64px; resize: vertical; }
   .breath { transition: none; }
   .bar i, .toast { transition: none; }
 }
+
+/* Переключатель «Сегодня / Календарь» */
+.views { display: flex; gap: 4px; background: var(--track); border-radius: 999px; padding: 4px; margin-bottom: 14px; }
+.view { flex: 1; border: 0; background: transparent; border-radius: 999px; min-height: 40px; font: inherit; font-size: 15px; color: var(--sub); cursor: pointer; }
+.view.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+
+/* Календарь */
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.cal-head h2 { margin: 0; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-wd { text-align: center; font-size: 12px; color: var(--muted); padding-bottom: 4px; }
+.cal-cell {
+  border: 1px solid transparent; background: var(--soft); border-radius: 12px; min-height: 52px; padding: 4px 2px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; font: inherit; color: var(--text); cursor: pointer;
+}
+.cal-cell.past { background: transparent; color: var(--muted); }
+.cal-cell.today { border-color: var(--sage); }
+.cal-cell.sel { background: var(--sage); color: var(--on-sage); }
+.cal-cell.sel .cal-done, .cal-cell.sel .cal-more { color: var(--on-sage); }
+.cal-cell.sel .dot { background: #fff; }
+.cal-cell.sel .dot.due { background: var(--dot-due); box-shadow: 0 0 0 2px #fff; }
+.cal-num { font-size: 15px; font-weight: 560; }
+.cal-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; align-items: center; min-height: 10px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--dot-task); }
+.dot.due { background: var(--dot-due); }
+.cal-done { font-size: 11px; color: var(--sage); }
+.cal-more { font-size: 11px; font-weight: 700; color: var(--dot-task); }
+.cal-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 10px; }
+.cal-legend .link { margin-left: auto; }
+#calTask { flex: 1; min-width: 160px; }
+
+/* Плашка «Когда сделаю?» и подготовка на несколько дней */
+.when { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.when-label { font-weight: 600; font-size: 15px; }
+.due-row { display: block; margin-top: 12px; font-size: 14px; color: var(--sub); }
+.due-row input { margin-top: 5px; }
+.mini-cal { margin-top: 10px; background: var(--soft); border-radius: 16px; padding: 10px; }
+.mini-cal .cal-head { margin-bottom: 6px; }
+.mc-cell {
+  position: relative; border: 1px solid transparent; background: var(--card); border-radius: 10px; min-height: 40px;
+  font: inherit; font-size: 15px; color: var(--text); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+}
+.mc-cell .dot { width: 6px; height: 6px; }
+.mc-cell:disabled { background: transparent; color: var(--line); cursor: default; }
+.mc-cell.today { border-color: var(--sage); }
+.mc-cell.sel { background: var(--sage); color: var(--on-sage); font-weight: 700; }
+.mc-cell.sel .dot { background: #fff; }
+.steps-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.step-row { display: flex; flex-direction: column; gap: 4px; }
+.step-date { font-size: 14px; font-weight: 600; color: var(--sage-ink); }
+.t-group { font-size: 12px; font-weight: 600; color: var(--lav-ink); margin-bottom: 1px; }
+.done-list.plain li::before { content: none; }
