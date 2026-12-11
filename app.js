@@ -51,7 +51,13 @@ var WD_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 /* ===== Мелкие помощники ===== */
 function pad(n) { return (n < 10 ? '0' : '') + n; }
 function keyOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
-function today() { return keyOf(new Date()); }
+function today(now) {
+  now = now || new Date();
+  var date = keyOf(now);
+  if (now.getHours() >= 3) return date;
+  var previous = addDays(date, -1);
+  return S && S.days[previous] && S.days[previous].closed ? date : previous;
+}
 function parseKey(k) { var p = k.split('-'); return new Date(+p[0], p[1] - 1, +p[2]); }
 function addDays(k, n) { var d = parseKey(k); d.setDate(d.getDate() + n); return keyOf(d); }
 function diff(a, b) { return Math.round((parseKey(b) - parseKey(a)) / 864e5); } // сколько дней от a до b
@@ -227,8 +233,10 @@ function btn(act, id, label, cls) {
   return '<button class="chip' + (cls ? ' ' + cls : '') + '" data-act="' + act + '" data-id="' + esc(id) + '">' + label + '</button>';
 }
 
+var renderedDay;
 function render() {
   var T = today(), D = dayOf(T), h = '';
+  renderedDay = T;
   h += header(T, D);
   h += '<nav class="views"><button class="view' + (ui.view === 'today' ? ' on' : '') + '" data-act="view-today">Сегодня</button>' +
     '<button class="view' + (ui.view === 'cal' ? ' on' : '') + '" data-act="view-cal">Календарь</button></nav>';
@@ -388,6 +396,7 @@ function carryCard(T) {
     '<p class="muted">Реши спокойно, что с ними делать. «Уже не важно» — тоже хороший ответ.</p>';
   list.forEach(function (t) {
     h += '<div class="row-item"><div class="t-text">' + fullText(t) + '</div><div class="btns">' +
+      btn('carry-done', t.id, t.plan === addDays(T, -1) ? 'Сделано за вчера' : 'Сделано за ' + shortDate(t.plan)) +
       btn('carry-today', t.id, 'Сегодня') + btn('carry-tomorrow', t.id, 'Завтра') +
       btn('carry-later', t.id, 'Потом') + btn('drop', t.id, 'Уже не важно', 'ghost') + '</div></div>';
   });
@@ -395,7 +404,7 @@ function carryCard(T) {
 }
 
 function scheduleCard(T) {
-  var a = agenda(T, T);
+  var a = agenda(T, keyOf(new Date()));
   if (!a) return '';
   return '<section class="card"><div class="card-head"><h2>Расписание</h2><span class="muted small">мероприятия не входят в 3 главных</span></div>' + a + '</section>';
 }
@@ -636,7 +645,7 @@ function calDayPanel(k, T) {
   var d = parseKey(k), n = diff(T, k);
   var rel = n === 0 ? ' · сегодня' : n === 1 ? ' · завтра' : n === -1 ? ' · вчера' : '';
   var h = '<section class="card"><div class="card-head"><h2>' + WD[d.getDay()].replace(/^./, function (c) { return c.toUpperCase(); }) + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + rel + '</h2></div>';
-  h += agenda(k, T);
+  h += agenda(k, keyOf(new Date()));
   if (k >= T) h += '<div class="sheet-btns" style="margin:6px 0 10px"><button class="chip" data-act="ev-new" data-day="' + k + '">＋ Мероприятие</button></div>';
   if (k < T) {
     var items = doneItems(k);
@@ -1055,6 +1064,12 @@ function handle(act, id, el) {
       t.step = ''; t.progress = t.progress || {}; t.progress[T] = true;
       toast('Шаг сделан! Если хочется, придумай следующий.');
       break;
+    case 'carry-done':
+      if (!t || t.status !== 'open' || !t.plan || t.plan >= T) return;
+      t.status = 'done';
+      t.doneDate = t.plan;
+      toast('Отмечено за ' + shortDate(t.plan));
+      break;
     case 'carry-today': case 'to-today': if (t) setPlan(t, T); break;
     case 'carry-tomorrow': if (t) setPlan(t, addDays(T, 1)); break;
     case 'carry-later': case 'to-later': if (t) setPlan(t, null); break;
@@ -1186,6 +1201,7 @@ document.addEventListener('change', function (e) {
     e.target.closest('.r-edit').querySelector('.re-days').style.display = e.target.value === 'days' ? '' : 'none';
   }
 });
+setInterval(function () { if (!document.hidden && renderedDay !== today()) safeRender(); }, 1000);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) safeRender(); });
 document.addEventListener('focusout', function () { if (pendingRender) setTimeout(safeRender, 0); });
 
